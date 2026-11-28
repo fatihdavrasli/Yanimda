@@ -120,6 +120,7 @@ export default function App() {
 
   const [loginError, setLoginError] = useState("");
   const [statusNotice, setStatusNotice] = useState("");
+  const [likeAlert, setLikeAlert] = useState(null); // { fromId, fromName }
   const [messageAlert, setMessageAlert] = useState(null); // { peer, text }
   const [unreadByPeer, setUnreadByPeer] = useState({});
   const [activeTab, setActiveTab] = useState("discover");
@@ -172,6 +173,8 @@ export default function App() {
   const initialThreadLoadedRef = useRef(new Set());
   const seenUnmatchIdsRef = useRef(new Set());
   const initialUnmatchLoadedRef = useRef(false);
+  const seenIncomingLikeKeysRef = useRef(new Set());
+  const initialLikesLoadedRef = useRef(false);
 
   const typingFdName = isReservedFdName(nickname);
   const isFdAdmin = entered && isReservedFdName(nickname) && isFdAuthenticated;
@@ -287,7 +290,34 @@ export default function App() {
       });
 
       const unsubMyLikes = onValue(ref(dbRef.current, `${DB_ROOT}/likes/${myId}`), (snap) => {
-        setIncomingLikes(snap.val() || {});
+        const val = snap.val() || {};
+        setIncomingLikes(val);
+
+        const entries = Object.entries(val).map(([likerId, item]) => ({
+          likerId,
+          fromId: item?.fromId || likerId,
+          fromName: item?.fromName || "Bir kullanıcı",
+          ts: item?.ts || 0,
+        }));
+
+        if (!initialLikesLoadedRef.current) {
+          initialLikesLoadedRef.current = true;
+          entries.forEach((entry) => {
+            seenIncomingLikeKeysRef.current.add(`${entry.likerId}_${entry.ts}`);
+          });
+          return;
+        }
+
+        entries.forEach((entry) => {
+          const eventKey = `${entry.likerId}_${entry.ts}`;
+          if (seenIncomingLikeKeysRef.current.has(eventKey)) return;
+          seenIncomingLikeKeysRef.current.add(eventKey);
+
+          setLikeAlert({
+            fromId: entry.fromId,
+            fromName: entry.fromName,
+          });
+        });
       });
 
       return () => {
@@ -335,6 +365,7 @@ export default function App() {
           setMessageAlert((curr) =>
             curr && curr.peer && curr.peer.id === fromId ? null : curr
           );
+          setLikeAlert((curr) => (curr && curr.fromId === fromId ? null : curr));
         }
 
         setStatusNotice(`${fromName} eşleşmeyi kaldırdı ve sohbetten ayrıldı.`);
@@ -592,6 +623,7 @@ export default function App() {
     }
     setDmPeer(null);
     setMatchedUser(null);
+    setLikeAlert(null);
     setMessageAlert(null);
     setUnmatchConfirmUser(null);
     setEntered(false);
@@ -921,6 +953,31 @@ export default function App() {
             </span>
           </div>
         </div>
+
+        {likeAlert && (
+          <div className="bg-rose-700 text-white rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs shadow-md">
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("discover");
+                setLikeAlert(null);
+              }}
+              className="flex items-center gap-2 text-left min-w-0 flex-1"
+            >
+              <Heart className="w-4 h-4 text-rose-200 fill-rose-200 shrink-0" />
+              <span className="truncate">
+                <strong>{likeAlert.fromName}</strong> seni beğendi! — Kartlara git
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLikeAlert(null)}
+              className="text-white/80 hover:text-white shrink-0"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {messageAlert && (
           <div className="bg-[#2d4939] text-white rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs shadow-md">
