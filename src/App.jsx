@@ -24,6 +24,7 @@ import {
   ChevronRight,
   Sparkles,
   Bell,
+  UserMinus,
 } from "lucide-react";
 
 const FIREBASE_CONFIG =
@@ -136,6 +137,7 @@ export default function App() {
   });
   const [incomingLikes, setIncomingLikes] = useState({});
   const [matchedUser, setMatchedUser] = useState(null);
+  const [unmatchConfirmUser, setUnmatchConfirmUser] = useState(null);
 
   const [bannedUsers, setBannedUsers] = useState(() => {
     if (typeof window === "undefined") return {};
@@ -168,6 +170,8 @@ export default function App() {
   const dmBottomRef = useRef(null);
   const seenDmIdsRef = useRef(new Set());
   const initialThreadLoadedRef = useRef(new Set());
+  const seenUnmatchIdsRef = useRef(new Set());
+  const initialUnmatchLoadedRef = useRef(false);
 
   const typingFdName = isReservedFdName(nickname);
   const isFdAdmin = entered && isReservedFdName(nickname) && isFdAuthenticated;
@@ -292,6 +296,52 @@ export default function App() {
       };
     }
   }, [entered, nickname, city, gender, ageRange, isFdAdmin, myId]);
+
+  // Karşı taraf eşleşmeyi kaldırdığında canlı bildirim al, sohbeti kapat ve eşleşmeyi temizle
+  useEffect(() => {
+    if (!entered || !dbRef.current) return;
+    const unmatchRef = ref(dbRef.current, `${DB_ROOT}/unmatch_notices/${myId}`);
+
+    return onValue(unmatchRef, (snap) => {
+      const val = snap.val() || {};
+      const entries = Object.entries(val).map(([fbKey, item]) => ({
+        fbKey,
+        ...item,
+      }));
+
+      if (!initialUnmatchLoadedRef.current) {
+        initialUnmatchLoadedRef.current = true;
+        entries.forEach((n) => {
+          if (n.fbKey) seenUnmatchIdsRef.current.add(n.fbKey);
+        });
+        return;
+      }
+
+      entries.forEach((n) => {
+        if (!n.fbKey || seenUnmatchIdsRef.current.has(n.fbKey)) return;
+        seenUnmatchIdsRef.current.add(n.fbKey);
+
+        const fromId = n.fromId;
+        const fromName = n.fromName || "Kullanıcı";
+
+        if (fromId) {
+          setLikedIds((prev) => prev.filter((id) => id !== fromId));
+          setUnreadByPeer((prev) => {
+            const next = { ...prev };
+            delete next[fromId];
+            return next;
+          });
+          setDmPeer((curr) => (curr && curr.id === fromId ? null : curr));
+          setMessageAlert((curr) =>
+            curr && curr.peer && curr.peer.id === fromId ? null : curr
+          );
+        }
+
+        setStatusNotice(`${fromName} eşleşmeyi kaldırdı ve sohbetten ayrıldı.`);
+        remove(ref(dbRef.current, `${DB_ROOT}/unmatch_notices/${myId}/${n.fbKey}`));
+      });
+    });
+  }, [entered, myId]);
 
   useEffect(() => {
     if (!entered || !dmPeer || !dmPeer.id) {
@@ -426,6 +476,40 @@ export default function App() {
     }
     setDmPeer(targetUser);
   }
+
+  function handleUnmatch(targetUser) {
+    if (!targetUser || !targetUser.id) return;
+    const myDisplayName = isFdAdmin ? "FD" : nickname.trim();
+
+    setLikedIds((prev) => prev.filter((id) => id !== targetUser.id));
+    setUnreadByPeer((prev) => {
+      const next = { ...prev };
+      delete next[targetUser.id];
+      return next;
+    });
+    if (dmPeer && dmPeer.id === targetUser.id) {
+      setDmPeer(null);
+    }
+    if (messageAlert && messageAlert.peer && messageAlert.peer.id === targetUser.id) {
+      setMessageAlert(null);
+    }
+
+    if (dbRef.current) {
+      const threadKey = buildDmThreadKey(myId, targetUser.id);
+      remove(ref(dbRef.current, `${DB_ROOT}/likes/${targetUser.id}/${myId}`));
+      remove(ref(dbRef.current, `${DB_ROOT}/likes/${myId}/${targetUser.id}`));
+      remove(ref(dbRef.current, `${DB_ROOT}/dms/${threadKey}`));
+      push(ref(dbRef.current, `${DB_ROOT}/unmatch_notices/${targetUser.id}`), {
+        fromId: myId,
+        fromName: myDisplayName,
+        ts: Date.now(),
+      });
+    }
+
+    setUnmatchConfirmUser(null);
+    setStatusNotice(`${targetUser.name} ile eşleşme kaldırıldı.`);
+  }
+
   function handleEnter(e) {
     if (e) e.preventDefault();
     const trimmedNick = nickname.trim();
@@ -509,6 +593,7 @@ export default function App() {
     setDmPeer(null);
     setMatchedUser(null);
     setMessageAlert(null);
+    setUnmatchConfirmUser(null);
     setEntered(false);
   }
 
@@ -1078,18 +1163,29 @@ export default function App() {
                         {mUser.city} • {mUser.gender} • {mUser.ageRange}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => openDmWithUser(mUser)}
-                      className="px-3 py-1.5 rounded-xl bg-[#2d4939] text-white text-xs font-bold shrink-0 inline-flex items-center gap-1.5"
-                    >
-                      <span>Sohbet</span>
-                      {peerUnread > 0 && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
-                          {peerUnread}
-                        </span>
-                      )}
-                    </button>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => setUnmatchConfirmUser(mUser)}
+                        className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-rose-50 border border-rose-200 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1 transition"
+                        title="Eşleşmeyi Kaldır"
+                      >
+                        <UserMinus className="w-3.5 h-3.5" />
+                        <span>Eşleşmeyi Kaldır</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openDmWithUser(mUser)}
+                        className="px-3 py-1.5 rounded-xl bg-[#2d4939] hover:bg-[#243c2e] text-white text-xs font-bold inline-flex items-center gap-1.5 transition"
+                      >
+                        <span>Sohbet</span>
+                        {peerUnread > 0 && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black">
+                            {peerUnread}
+                          </span>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 );
               })
@@ -1127,6 +1223,36 @@ export default function App() {
                 className="py-2.5 rounded-xl bg-[#2d4939] text-white text-xs font-bold"
               >
                 Mesaj At
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {unmatchConfirmUser && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white border border-[#e2e4dc] rounded-3xl max-w-xs w-full p-5 text-center space-y-4 shadow-xl">
+            <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-rose-50 text-rose-700 mx-auto">
+              <UserMinus className="w-5 h-5" />
+            </div>
+            <h3 className="text-base font-black text-[#18201c]">Eşleşmeyi Kaldır</h3>
+            <p className="text-xs text-[#56635c] leading-relaxed">
+              <strong className="text-[#18201c]">{unmatchConfirmUser.name}</strong> ile olan eşleşmeni kaldırıp sohbetten ayrılmak istediğine emin misin? Karşı tarafa bildirim gidecektir.
+            </p>
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setUnmatchConfirmUser(null)}
+                className="py-2.5 rounded-xl bg-[#f5f5f0] text-xs font-bold text-[#3a4940]"
+              >
+                Vazgeç
+              </button>
+              <button
+                type="button"
+                onClick={() => handleUnmatch(unmatchConfirmUser)}
+                className="py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold"
+              >
+                Evet, Kaldır
               </button>
             </div>
           </div>
@@ -1177,20 +1303,31 @@ export default function App() {
       {dmPeer && (
         <div className="fixed inset-0 z-50 bg-black/50 flex items-end sm:items-center justify-center p-4">
           <div className="bg-white border border-[#e2e4dc] rounded-2xl max-w-md w-full p-4 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between border-b border-[#eceee7] pb-2">
-              <div>
-                <h3 className="text-sm font-extrabold text-[#18201c]">{dmPeer.name}</h3>
-                <p className="text-[11px] text-[#6d7a72]">
+            <div className="flex items-center justify-between border-b border-[#eceee7] pb-2 gap-2">
+              <div className="min-w-0">
+                <h3 className="text-sm font-extrabold text-[#18201c] truncate">{dmPeer.name}</h3>
+                <p className="text-[11px] text-[#6d7a72] truncate">
                   {dmPeer.city} • {dmPeer.gender} • {dmPeer.ageRange}
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setDmPeer(null)}
-                className="p-1 rounded-lg bg-[#f0f1eb] text-[#3a4940]"
-              >
-                <X className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setUnmatchConfirmUser(dmPeer)}
+                  className="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 border border-rose-200 text-rose-700 text-[11px] font-bold inline-flex items-center gap-1"
+                  title="Eşleşmeyi Kaldır"
+                >
+                  <UserMinus className="w-3 h-3" />
+                  <span>Eşleşmeyi Kaldır</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setDmPeer(null)}
+                  className="p-1.5 rounded-lg bg-[#f0f1eb] text-[#3a4940]"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
             <div className="h-56 overflow-y-auto space-y-2 pr-1">
