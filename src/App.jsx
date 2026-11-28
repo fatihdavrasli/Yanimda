@@ -30,6 +30,7 @@ import {
   Share2,
   Check,
   Filter,
+  Clock,
 } from "lucide-react";
 
 const FIREBASE_CONFIG =
@@ -39,6 +40,7 @@ const FIREBASE_CONFIG =
 
 const STORAGE_PREFIX = "yanimda_helal_";
 const DB_ROOT = "yanimda";
+const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
 
 const AGE_RANGES = ["18–22", "23–27", "28–34", "35–44", "45+"];
 const GENDERS = ["Kadın", "Erkek"];
@@ -85,6 +87,17 @@ function hashSecret(secret) {
   h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
   h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16);
+}
+
+function formatRelativeLoginTime(ts) {
+  if (!ts) return "Az önce";
+  const diffMs = Math.max(0, Date.now() - Number(ts));
+  const diffMin = Math.floor(diffMs / 60000);
+  if (diffMin < 1) return "Az önce";
+  if (diffMin < 60) return `${diffMin} dk önce`;
+  const diffHours = Math.floor(diffMin / 60);
+  if (diffHours < 24) return `${diffHours} sa önce`;
+  return "24 sa içinde";
 }
 
 export default function App() {
@@ -184,6 +197,17 @@ export default function App() {
   const [activeTab, setActiveTab] = useState("discover");
 
   const [onlineUsers, setOnlineUsers] = useState([]);
+  const [recentLoginsMap, setRecentLoginsMap] = useState(() => {
+    if (typeof window === "undefined") return {};
+    try {
+      const raw = window.localStorage.getItem(`${STORAGE_PREFIX}login_history`);
+      return raw ? JSON.parse(raw) : {};
+    } catch {
+      return {};
+    }
+  });
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
   const [skippedIds, setSkippedIds] = useState([]);
   const [likedIds, setLikedIds] = useState(() => {
     if (typeof window === "undefined") return [];
@@ -266,6 +290,13 @@ export default function App() {
   }, [darkTheme]);
 
   useEffect(() => {
+    const timer = setInterval(() => {
+      setNowTick(Date.now());
+    }, 60000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     if (typeof window === "undefined") return;
     window.localStorage.setItem(`${STORAGE_PREFIX}nickname`, nickname);
     window.localStorage.setItem(`${STORAGE_PREFIX}city`, city);
@@ -304,6 +335,11 @@ export default function App() {
     if (typeof window === "undefined") return;
     window.localStorage.setItem(`${STORAGE_PREFIX}reports`, JSON.stringify(reportsList.slice(-80)));
   }, [reportsList]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(`${STORAGE_PREFIX}login_history`, JSON.stringify(recentLoginsMap));
+  }, [recentLoginsMap]);
 
   useEffect(() => {
     if (!FIREBASE_CONFIG || !FIREBASE_CONFIG.databaseURL) return;
@@ -348,10 +384,16 @@ export default function App() {
       }
     });
 
+    const unsubLogins = onValue(ref(dbRef.current, `${DB_ROOT}/login_history`), (snap) => {
+      const val = snap.val() || {};
+      setRecentLoginsMap((prev) => ({ ...prev, ...val }));
+    });
+
     return () => {
       unsubFdAuth();
       unsubBans();
       unsubReports();
+      unsubLogins();
     };
   }, []);
 
@@ -371,6 +413,27 @@ export default function App() {
     const cleanCity = city.trim();
     if (!cleanNick || !cleanCity) return;
 
+    const loginTs = Date.now();
+    const loginEntry = {
+      id: myId,
+      name: cleanNick,
+      city: cleanCity,
+      gender,
+      ageRange,
+      intent,
+      isAdmin: isFdAdmin,
+      lastLoginAt: loginTs,
+    };
+
+    setRecentLoginsMap((prev) => ({
+      ...prev,
+      [myId]: {
+        ...(prev[myId] || {}),
+        ...loginEntry,
+        lastLoginAt: loginTs,
+      },
+    }));
+
     if (dbRef.current) {
       const userRef = ref(dbRef.current, `${DB_ROOT}/users/${myId}`);
       set(userRef, {
@@ -383,9 +446,11 @@ export default function App() {
         intentNote: intentNote.trim().slice(0, 90),
         interests,
         isAdmin: isFdAdmin,
-        updatedAt: Date.now(),
+        updatedAt: loginTs,
       });
       onDisconnect(userRef).remove();
+
+      set(ref(dbRef.current, `${DB_ROOT}/login_history/${myId}`), loginEntry);
 
       const unsubUsers = onValue(ref(dbRef.current, `${DB_ROOT}/users`), (snap) => {
         const val = snap.val() || {};
@@ -537,6 +602,13 @@ export default function App() {
   ]);
 
   const onlineCount = activeUsersMap.size;
+
+  const last24hLogins = useMemo(() => {
+    const cutoff = nowTick - TWENTY_FOUR_HOURS_MS;
+    return Object.values(recentLoginsMap || {})
+      .filter((entry) => entry && entry.id && Number(entry.lastLoginAt || 0) >= cutoff)
+      .sort((a, b) => Number(b.lastLoginAt || 0) - Number(a.lastLoginAt || 0));
+  }, [recentLoginsMap, nowTick]);
 
   const candidateCards = useMemo(() => {
     const myCityClean = city.trim().toLocaleLowerCase("tr");
@@ -1266,11 +1338,12 @@ export default function App() {
         )}
 
         {isFdAdmin && (
-          <section className={`border border-amber-300 rounded-2xl p-3.5 space-y-2.5 shadow-sm ${ui.card}`}>
+          <section className={`border border-amber-300 rounded-2xl p-3.5 space-y-3 shadow-sm ${ui.card}`}>
             <div className="text-xs font-extrabold text-amber-700 flex items-center gap-1.5">
               <Shield className="w-4 h-4" />
               FD Yönetim ({reportsList.length} Şikayet)
             </div>
+
             {reportsList.length === 0 ? (
               <p className={`text-xs ${ui.muted}`}>Aktif şikayet yok.</p>
             ) : (
@@ -1309,6 +1382,65 @@ export default function App() {
                 ))}
               </div>
             )}
+
+            <div className={`pt-2.5 border-t space-y-2 ${ui.divider}`}>
+              <div className={`flex items-center justify-between text-xs font-extrabold ${ui.title}`}>
+                <span className="inline-flex items-center gap-1.5">
+                  <Clock className="w-3.5 h-3.5 text-[#2d4939]" />
+                  Son 24 Saatte Giriş Yapanlar ({last24hLogins.length})
+                </span>
+              </div>
+
+              {last24hLogins.length === 0 ? (
+                <p className={`text-[11px] ${ui.muted}`}>Son 24 saatte giriş kaydı yok.</p>
+              ) : (
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                  {last24hLogins.map((entry) => {
+                    const isOnlineNow = activeUsersMap.has(entry.id);
+                    const isBannedNow = Boolean(bannedUsers && bannedUsers[entry.id]);
+                    return (
+                      <div
+                        key={entry.id}
+                        className={`border rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 text-[11px] ${ui.soft}`}
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span
+                              className={`w-2 h-2 rounded-full shrink-0 ${
+                                isOnlineNow ? "bg-emerald-500" : "bg-slate-400"
+                              }`}
+                            />
+                            <span className={`font-extrabold truncate ${ui.title}`}>
+                              {entry.name}
+                            </span>
+                            {isBannedNow && (
+                              <span className="px-1.5 py-0.5 rounded bg-rose-100 text-rose-700 font-bold text-[10px]">
+                                Banlı
+                              </span>
+                            )}
+                          </div>
+                          <div className={`truncate ${ui.muted}`}>
+                            {entry.city || "Türkiye"} • {entry.gender || "Üye"} • {entry.ageRange || "–"} •{" "}
+                            {formatRelativeLoginTime(entry.lastLoginAt)}
+                          </div>
+                        </div>
+
+                        {entry.id !== myId && !isBannedNow && (
+                          <button
+                            type="button"
+                            onClick={() => handleBanUser(entry)}
+                            className="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-[10px] font-bold text-white shrink-0"
+                          >
+                            Banla
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
             {Object.keys(bannedUsers).length > 0 && (
               <div className={`flex flex-wrap gap-1.5 pt-1 border-t ${ui.divider}`}>
                 {Object.values(bannedUsers).map((b) => (
